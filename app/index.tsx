@@ -1,57 +1,63 @@
 import { Link } from 'expo-router';
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useState, useRef } from 'react';
 import { View, Text, FlatList, ActivityIndicator, Button, StyleSheet, Alert, TouchableOpacity } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { useTodos } from '../src/hooks/useTodos';
 import { useUsers } from '../src/hooks/useUsers';
-import { Todo } from '../src/types/todo';
+import { Todo, User } from '../src/types/todo';
 
 export default function TodoListScreen() {
   const [todos, setTodos] = useState<Todo[]>([]);
   const [page, setPage] = useState(0);
   const [total, setTotal] = useState(0);
-  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const usersMapRef = useRef<Map<number, User>>(new Map());
 
-  const { getTodos, deleteTodo, updateTodo, loading: loadingTodos, error: errorTodos } = useTodos();
-  const { getUsersMap, loading: loadingUsers, error: errorUsers } = useUsers();
+  const { getTodos, deleteTodo, updateTodo, error: todoError } = useTodos();
+  const { getUsersMap, error: userError } = useUsers();
 
   const PAGE_SIZE = 10;
 
   const loadTodos = useCallback(async (isInitialLoad = false) => {
-    if (isLoadingMore || (todos.length >= total && total > 0 && !isInitialLoad)) return;
+    if (isLoading) return;
 
     if (isInitialLoad) {
-      setPage(0);
+      setIsRefreshing(true);
+    } else {
+      setIsLoading(true);
     }
 
-    setIsLoadingMore(true);
-    const currentSkip = isInitialLoad ? 0 : page * PAGE_SIZE;
+    const currentSkip = isInitialLoad ? 0 : (page + 1) * PAGE_SIZE;
 
-    const [todosResponse, usersMap] = await Promise.all([getTodos(PAGE_SIZE, currentSkip), getUsersMap()]);
+    if (isInitialLoad && usersMapRef.current.size === 0) {
+      usersMapRef.current = await getUsersMap();
+    }
+
+    const todosResponse = await getTodos(PAGE_SIZE, currentSkip);
 
     setTotal(todosResponse.total);
 
     const combinedData = todosResponse.todos.map((todo) => ({
       ...todo,
-      user: usersMap.get(todo.userId),
+      user: usersMapRef.current.get(todo.userId),
     }));
 
     setTodos(prevTodos => isInitialLoad ? combinedData : [...prevTodos, ...combinedData]);
-    if (!isInitialLoad) {
-      setPage(prevPage => prevPage + 1);
-    }
-    setIsLoadingMore(false);
-  }, [getTodos, getUsersMap, isLoadingMore, todos.length, total, page]);
+    setPage(prevPage => isInitialLoad ? 0 : prevPage + 1);
+
+    setIsLoading(false);
+    setIsRefreshing(false);
+  }, [getTodos, getUsersMap, isLoading, page]);
 
   useFocusEffect(
     useCallback(() => {
       console.log('Tela de lista focada, carregando dados...');
       loadTodos(true);
-    }, [loadTodos])
+    }, []) // Array de dependências vazio para executar apenas uma vez quando focado
   );
 
-  const isLoading = loadingTodos || loadingUsers;
-  const displayError = errorTodos || errorUsers;
+  const displayError = todoError || userError;
 
   const handleDelete = (id: number) => {
     Alert.alert(
@@ -93,10 +99,10 @@ export default function TodoListScreen() {
         </Link>
       </View>
 
-      {isLoading && <ActivityIndicator size="large" color="#007AFF" />}
+      {isRefreshing && todos.length === 0 && <ActivityIndicator size="large" color="#007AFF" />}
       {displayError && <Text style={styles.errorText}>Erro: {displayError}</Text>}
 
-      {!isLoading && !displayError && (
+      {!displayError && (
         <FlatList
           data={todos}
           keyExtractor={(item) => item.id.toString()}
@@ -124,10 +130,14 @@ export default function TodoListScreen() {
             </View>
           )}
           ListEmptyComponent={<Text style={styles.emptyText}>Nenhuma tarefa encontrada.</Text>}
-          onEndReached={() => loadTodos()}
+          onEndReached={() => {
+            if (todos.length < total) {
+              loadTodos();
+            }
+          }}
           onEndReachedThreshold={0.5}
-          ListFooterComponent={isLoadingMore ? <ActivityIndicator style={{ marginVertical: 20 }} size="small" /> : null}
-          refreshing={loadingTodos && todos.length === 0}
+          ListFooterComponent={isLoading ? <ActivityIndicator style={{ marginVertical: 20 }} size="small" /> : null}
+          refreshing={isRefreshing}
           onRefresh={() => loadTodos(true)}
         />
       )}
